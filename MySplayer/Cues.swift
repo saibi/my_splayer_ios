@@ -56,22 +56,29 @@ func caption(_ cues: [Cue], at time: Double) -> String {
     cues.last { $0.start <= time && time < $0.end }?.text ?? ""
 }
 
+/// 자막을 켰을 때 재생을 시작하기 전에 더 기다릴 시간. 음성이 재생보다 20초 앞섰거나, 첫 음성부터 15초가 지나면 0이다 (PAR)
+/// 4초 조각 5개가 19.96초인 방송이 있어(KBS) 0.5초까지는 찬 것으로 본다. 아니면 조각 하나를 더 기다린다
+func holdLeft(since first: Double, ahead: Double) -> Double { ahead >= 19.5 ? 0 : max(0, min(15 - first, 20 - ahead)) }
+
 /// 자막이 말보다 얼마나 먼저 준비됐는지(초)
 struct Leads {
     private(set) var values: [Double] = []
+    private(set) var failed = 0  // 번역하지 못해 원문이 나온 자막. 제때로 치지 않는다 (PAR)
 
-    mutating func add(_ lead: Double) { values.append(lead) }
+    mutating func add(_ lead: Double, translated: Bool = true) {
+        if translated { values.append(lead) } else { failed += 1 }
+    }
 
     /// late는 말이 이미 나왔는데 아직 번역하지 못한 문장 수. 빼고 세면 밀릴수록 비율이 좋아 보인다
     func onTime(late: Int) -> Double {
-        let count = values.count + late
+        let count = values.count + failed + late
         return count == 0 ? 0 : Double(values.filter { $0 >= 0 }.count) / Double(count)
     }
 
     func text(late: Int) -> String {
-        values.isEmpty && late == 0 ? "자막 없음"
-            : String(format: "자막 %d개, 밀림 %d개, 제때 %.1f%%, 여유 최소 %.1f / 중앙 %.1f초",
-                     values.count, late, onTime(late: late) * 100, values.min() ?? 0, median(values))
+        values.isEmpty && failed == 0 && late == 0 ? "자막 없음"
+            : String(format: "자막 %d개, 번역 실패 %d개, 밀림 %d개, 제때 %.1f%%, 여유 최소 %.1f / 중앙 %.1f초",
+                     values.count, failed, late, onTime(late: late) * 100, values.min() ?? 0, median(values))
     }
 }
 

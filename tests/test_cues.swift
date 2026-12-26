@@ -38,6 +38,16 @@ import Foundation
         var nine = Leads()
         (0..<9).forEach { _ in nine.add(1) }
         precondition(nine.onTime(late: 0) == 1 && nine.onTime(late: 1) == 0.9)
+        // 번역에 실패한 자막은 제때가 아니다 (PAR)
+        nine.add(1, translated: false)
+        precondition(nine.onTime(late: 0) == 0.9 && nine.failed == 1)
+        var broken = Leads()
+        broken.add(5, translated: false)
+        precondition(broken.onTime(late: 0) == 0 && broken.text(late: 0) != "자막 없음")
+        // 재생 전에 더 기다릴 시간
+        precondition(holdLeft(since: 0, ahead: 17) == 3 && holdLeft(since: 0, ahead: 20) == 0 && holdLeft(since: 15, ahead: 5) == 0)
+        precondition(holdLeft(since: 4, ahead: 19.96) == 0 && holdLeft(since: 4, ahead: 19) == 1)
+        precondition(holdLeft(since: 5, ahead: 5) == 10 && holdLeft(since: 20, ahead: 30) == 0)
         precondition(median([]) == 0 && median([3, 1, 2]) == 2 && median([0.2, 4]) == 2.1 && median([-1, 0, 2, 5]) == 1)
         print("cues test: OK")
     }
