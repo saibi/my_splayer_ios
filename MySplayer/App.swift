@@ -71,8 +71,9 @@ struct ChannelList: View, Equatable {
             .accessibilityAddTraits(playing ? .isSelected : [])
             .swipeActions { toggle.tint(.orange) }
             .contextMenu { toggle }
+            .listRowBackground(Color.clear)  // 가로에서는 영상 위에 겹친다
         }
-        .listStyle(.plain)
+        .listStyle(.plain).scrollContentBackground(.hidden)
         .scrollDismissesKeyboard(.immediately)
         .overlay {
             if shown.isEmpty, !channels.isEmpty {
@@ -307,11 +308,20 @@ extension CountryPicker {
 struct ContentView: View {
     @ObservedObject private var captioner = Captioner.shared
     @ObservedObject private var library = Library.shared
-    @State private var size = CGSize(width: 1, height: 2)
+    @State private var size = CGSize(width: 1, height: 2)  // 안전 영역의 크기. 자판이 올라와도 그대로다
+    @State private var free = CGRect.zero  // 자판까지 뺀 안전 영역
     @State private var sheet: Sheet?
+    @State private var peek = false  // 가로에서 목록을 여는 버튼을 잠깐 보인다
+    @State private var volumeStart = 0.0
+    @State private var outputsStart: [String] = []
     @AppStorage("videoBelow") private var videoBelow = false  // 세로에서 영상을 목록 아래에
     @AppStorage("listHidden") private var listHidden = UIDevice.current.userInterfaceIdiom == .phone  // 가로에서 (LAP-Q2)
-    @GestureState(resetTransaction: Transaction(animation: .default)) private var drag = 0.0
+    @AppStorage("listWidth") private var listWidth = UIDevice.current.userInterfaceIdiom == .phone ? 280.0 : 320.0  // 가로에서 (OVL-Q2)
+    @GestureState private var widening = 0.0
+    @GestureState private var pull: CGSize?  // 영상을 끄는 중
+    @FocusState private var searching: Bool
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
 
     private enum Sheet: String, Identifiable {
         case country, favorites, about
@@ -319,42 +329,65 @@ struct ContentView: View {
     }
 
     var body: some View {
-        let wide = size.width > size.height
+        let wide = size.width > size.height && size.width >= 480  // 더 작은 창에서는 목록이 영상을 거의 덮는다 (OVL-Q4)
         let hidden = wide && listHidden
-        let phone = wide && size.height < 500  // iPhone 가로
-        let videoOnly = phone && hidden
-        // 방향이나 자리가 바뀌어도 영상과 목록 뷰가 다시 만들어지지 않게 한 뷰 안에서 순서만 바꾼다
-        let layout = wide ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(spacing: 0))
+        let width = panelWidth(widened(listWidth, by: widening, in: size.width), in: size.width)
+        let covered = wide && !hidden ? width : 0
+        let typing = free.height < size.height - 1  // 자판이 올라와 있다
+        // 방향이나 자리가 바뀌어도 영상과 목록 뷰가 다시 만들어지지 않게 한 뷰 안에서 배치와 순서만 바꾼다
+        let layout = wide ? AnyLayout(ZStackLayout(alignment: .leading)) : AnyLayout(VStackLayout(spacing: 0))
         layout {
-            ForEach(wide || videoBelow ? [0, 1] : [1, 0], id: \.self) { part in
+            ForEach(!wide && videoBelow ? [0, 1] : [1, 0], id: \.self) { part in
                 if part == 0 {
-                    let width: CGFloat? = wide ? (phone ? 280 : 320) : nil
-                    // 없애면 스크롤 위치를 잃으므로 폭만 0으로 한다
-                    list.frame(width: width).frame(width: hidden ? 0 : width, alignment: .trailing)
-                        .clipped().disabled(hidden).accessibilityHidden(hidden)
-                } else {
-                    HStack(spacing: 0) {
-                        if videoOnly { listButton.foregroundStyle(.white).frame(width: 44) }
-                        VStack(spacing: 0) {
-                            PlayerView()
-                                .simultaneousGesture(swap(enabled: !wide))
-                                .frame(height: wide ? nil : size.width * 9 / 16)
-                                .overlay(alignment: .bottom) {
-                                    if captioner.failed {
-                                        Button("다시 연결") { captioner.reconnect() }.buttonStyle(.borderedProminent).padding(12)
-                                    }
-                                }
-                            if !videoOnly { controls(wide: wide) }
-                        }
+                    VStack(spacing: 0) {
+                        list
+                        if wide, !typing || free.height > 300 { controls(wide: true) }  // iPhone에서 자판과 함께 두면 채널이 안 보인다
                     }
-                    .background { if !wide { Color(.systemBackground) } }  // 끄는 동안 목록이 비치지 않게
-                    .offset(y: drag).zIndex(1)
+                    .frame(width: wide ? width : nil)
+                    .background {
+                        if wide { Rectangle().fill(.regularMaterial).overlay(.black.opacity(0.55)).ignoresSafeArea() }
+                    }
+                    .environment(\.colorScheme, wide ? .dark : scheme)
+                    .overlay(alignment: .topTrailing) { if wide { handle(width: width) } }
+                    // 없애면 스크롤 위치를 잃으므로 화면 밖으로 옮긴다
+                    .offset(x: hidden ? -(width + free.minX + 40) : 0)
+                    .disabled(hidden).accessibilityHidden(hidden)
+                } else {
+                    VStack(spacing: 0) {
+                        PlayerView(covered: covered > 0 ? free.minX + covered : 0, bottom: wide && typing ? free.maxY : .infinity) {
+                            if !wide { return }
+                            if listHidden { withAnimation { peek.toggle() } } else { showList(false) }
+                        }
+                        .simultaneousGesture(dragging(wide: wide))
+                        .ignoresSafeArea(.all, edges: wide ? .all : [])
+                        .frame(height: wide ? nil : size.width * 9 / 16)
+                        .overlay(alignment: .bottom) {
+                            if captioner.failed {
+                                Button("다시 연결") { captioner.reconnect() }.buttonStyle(.borderedProminent).padding(12).padding(.leading, covered)
+                            }
+                        }
+                        .overlay { volumeSign.padding(.leading, covered) }
+                        .overlay(alignment: .leading) {
+                            if hidden, peek || voiceOver || captioner.channel == nil {
+                                listButton.foregroundStyle(.white).frame(width: 48, height: 48).glassEffect(.regular.interactive()).padding(.leading, 8)
+                            }
+                        }
+                        if !wide { controls(wide: false) }
+                    }
                 }
             }
         }
-        .background { (videoOnly ? Color.black : Color(.systemBackground)).ignoresSafeArea() }
-        .background {  // 자판이 올라와도 가로로 바뀐 것으로 보지 않게 자판을 뺀 크기를 잰다
-            Color.clear.ignoresSafeArea(.keyboard).onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }
+        .background { (wide ? Color.black : Color(.systemBackground)).ignoresSafeArea() }
+        .background { VolumeView().frame(width: 100, height: 40).opacity(0.011).allowsHitTesting(false).accessibilityHidden(true) }
+        .background {  // 자판이 올라와도 가로로 바뀐 것으로 보지 않게 자판을 뺀 크기를 따로 잰다. 재는 것이 ignoresSafeArea보다 안쪽이어야 한다
+            Color.clear.onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }.ignoresSafeArea(.keyboard)
+        }
+        .background { Color.clear.onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { free = $0 } }
+        .statusBarHidden(hidden).persistentSystemOverlays(hidden ? .hidden : .automatic)
+        .onChange(of: pull != nil) { _, on in if on { (volumeStart, outputsStart) = (VolumeView.now, VolumeView.outputs) } }
+        .task(id: peek) {
+            guard peek, (try? await Task.sleep(for: .seconds(4))) != nil else { return }
+            withAnimation { peek = false }
         }
         .translationTask(captioner.translation) { session in await captioner.installTranslation(with: session) }
         .alert("즐겨찾기가 꽉 찼습니다", isPresented: $library.full) { Button("확인") {} }
@@ -367,77 +400,125 @@ struct ContentView: View {
         }
     }
 
-    /// 영상을 위나 아래로 끌어 목록과 자리를 바꾼다
-    private func swap(enabled: Bool) -> some Gesture {
+    private func showList(_ on: Bool) {
+        withAnimation { (listHidden, peek) = (!on, false) }
+        if !on { searching = false }
+    }
+
+    /// 영상을 옆으로 밀어 목록을 열고 닫기(가로), 위아래로 끌어 볼륨, 빠르게 쓸어 목록과 자리 바꾸기(세로)
+    private func dragging(wide: Bool) -> some Gesture {
         DragGesture(minimumDistance: 20, coordinateSpace: .global)
-            .updating($drag) { value, drag, _ in
-                if enabled { drag = videoBelow ? min(0, value.translation.height) : max(0, value.translation.height) }
-            }
+            .updating($pull) { value, pull, _ in pull = value.translation }
             .onEnded { value in
-                let move = value.translation
-                if enabled, abs(move.height) > 80, abs(move.height) > abs(move.width) {
-                    withAnimation { videoBelow = move.height > 0 }
+                switch dragAction(x: value.translation.width, y: value.translation.height, speed: value.velocity.height, wide: wide) {
+                case .list(let show): showList(show)
+                case .swap(let below): withAnimation { videoBelow = below }
+                case .volume(let change):
+                    // 끄는 동안 이어폰을 꽂았거나 옆면 버튼을 눌렀으면 그대로 둔다. 스피커에 맞춘 큰 값이 이어폰에 들어간다.
+                    // 볼륨 값이 같아도 출력이 다르면 소리 크기가 다르다
+                    guard let slider = VolumeView.slider, VolumeView.now == volumeStart, VolumeView.outputs == outputsStart else { return }
+                    slider.value = Float(min(max(volumeStart + change, 0), 1))
+                    if change > 0 { captioner.player.isMuted = false }
+                case .none: break
                 }
             }
     }
 
+    /// 끄는 동안 바뀔 볼륨을 보여준다
+    @ViewBuilder private var volumeSign: some View {
+        if let pull, VolumeView.slider != nil, case .volume(let change) = dragAction(x: pull.width, y: pull.height, speed: 0, wide: true) {
+            let volume = min(max(volumeStart + change, 0), 1)
+            HStack {
+                Image(systemName: volume == 0 ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                ProgressView(value: volume).frame(width: 120).tint(.white)
+                Text("\(Int((volume * 100).rounded()))").monospacedDigit()
+            }
+            .foregroundStyle(.white).padding(12).background(.black.opacity(0.6), in: Capsule()).allowsHitTesting(false)
+        }
+    }
+
+    /// 끌어서 목록 폭을 바꾸는 손잡이. 가운데에 두면 폭이 최대일 때 일시정지 버튼과 겹친다
+    private func handle(width: Double) -> some View {
+        Capsule().fill(.white).frame(width: 5, height: 48).padding(3).background(.black.opacity(0.5), in: Capsule())
+            .frame(width: 28, height: 88).contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 2, coordinateSpace: .global)
+                .updating($widening) { value, widening, _ in widening = value.translation.width }
+                .onEnded { widen($0.translation.width) })
+            .accessibilityElement().accessibilityLabel("목록 폭").accessibilityValue("\(Int(width))")
+            .accessibilityAdjustableAction { widen($0 == .increment ? 40 : -40) }
+            .offset(x: 20, y: max(0, size.height / 4 - 44))
+    }
+
+    private func widen(_ change: Double) { listWidth = widened(listWidth, by: change, in: size.width) }
+
     private var listButton: some View {
-        Button { withAnimation { listHidden.toggle() } } label: {
+        Button { showList(listHidden) } label: {
             Label("채널 목록", systemImage: "sidebar.left").labelStyle(.iconOnly).frame(minHeight: 44).contentShape(Rectangle())
         }
         .accessibilityValue(listHidden ? "감춤" : "보임")
     }
 
-    /// 영상 아래 줄
-    private func controls(wide: Bool) -> some View {
-        HStack(spacing: 16) {
-            if wide { listButton.foregroundStyle(.primary) }
-            Text(captioner.channel?.name ?? "채널을 고르세요").font(.headline).lineLimit(1)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            if let channel = captioner.channel {
-                let favorite = library.favorites.contains { $0.key == channel.key }
-                Button { library.toggleFavorite(channel) } label: {
-                    Label("즐겨찾기", systemImage: favorite ? "star.fill" : "star").labelStyle(.iconOnly)
-                }
-                .foregroundStyle(favorite ? Color.accentColor : .primary)
-                .accessibilityValue(favorite ? "켜짐" : "꺼짐")
+    /// 채널 이름과 버튼들. 세로에서는 영상 아래에, 가로에서는 목록 아래에 두 줄로 둔다
+    @ViewBuilder private func controls(wide: Bool) -> some View {
+        let name = Text(captioner.channel?.name ?? "채널을 고르세요").font(.headline).lineLimit(1)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        if wide {
+            VStack(spacing: 0) {
+                HStack { name; listButton.foregroundStyle(.primary) }
+                HStack(spacing: 12) { buttons(wide: true) }.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
             }
-            Button { captioner.setCaptions(!captioner.captionsOn) } label: {
-                Label("자막", systemImage: captioner.captionsOn ? "captions.bubble.fill" : "captions.bubble").labelStyle(.iconOnly)
+            .padding(.horizontal, 16)
+        } else {
+            HStack(spacing: 16) { name; buttons(wide: false) }.padding(.horizontal, 16).frame(minHeight: 44)
+        }
+    }
+
+    @ViewBuilder private func buttons(wide: Bool) -> some View {
+        if let channel = captioner.channel {
+            let favorite = library.favorites.contains { $0.key == channel.key }
+            Button { library.toggleFavorite(channel) } label: {
+                Label("즐겨찾기", systemImage: favorite ? "star.fill" : "star").labelStyle(.iconOnly)
             }
-            .foregroundStyle(captioner.captionsOn ? Color.accentColor : .primary)
-            .accessibilityValue(captioner.captionsOn ? "켜짐" : "꺼짐")
-            if captioner.channel != nil {
-                let code = Locale(identifier: captioner.language).language.languageCode?.identifier ?? ""
-                Menu(languageName(captioner.language)) {
-                    Picker("방송 언어", selection: Binding(get: { code }, set: { captioner.setLanguage($0) })) {
-                        ForEach(captioner.languages, id: \.self) { Text(languageName($0)) }
-                    }
-                }
-                .accessibilityLabel("방송 언어").accessibilityValue(languageName(captioner.language))
-                if PiP.supported {
-                    Button { PiP.current?.toggle() } label: {
-                        Label(captioner.pip ? "PiP 닫기" : "PiP로 보기", systemImage: captioner.pip ? "pip.exit" : "pip.enter").labelStyle(.iconOnly)
-                    }
-                    .foregroundStyle(.primary)
-                }
-            }
+            .foregroundStyle(favorite ? Color.accentColor : .primary)
+            .accessibilityValue(favorite ? "켜짐" : "꺼짐")
+        }
+        Button { captioner.setCaptions(!captioner.captionsOn) } label: {
+            Label("자막", systemImage: captioner.captionsOn ? "captions.bubble.fill" : "captions.bubble").labelStyle(.iconOnly)
+        }
+        .foregroundStyle(captioner.captionsOn ? Color.accentColor : .primary)
+        .accessibilityValue(captioner.captionsOn ? "켜짐" : "꺼짐")
+        if captioner.channel != nil {
+            let code = Locale(identifier: captioner.language).language.languageCode?.identifier ?? ""
             Menu {
-                if captioner.channel != nil {
-                    Button("다시 연결", systemImage: "arrow.clockwise") { captioner.reconnect() }
-                    Button("재생 중단", systemImage: "stop") { captioner.stop() }
+                // 국가로 짐작한 언어는 고를 수 있는 것이 아닐 수 있고, 좁으면 이름이 잘린다
+                if !captioner.languages.contains(code) { Text(languageName(captioner.language)) }
+                Picker("방송 언어", selection: Binding(get: { code }, set: { captioner.setLanguage($0) })) {
+                    ForEach(captioner.languages, id: \.self) { Text(languageName($0)) }
                 }
-                if !wide {  // 끌 수 없는 사용자를 위해
-                    Button(videoBelow ? "영상을 위로" : "영상을 아래로", systemImage: videoBelow ? "arrow.up" : "arrow.down") {
-                        withAnimation { videoBelow.toggle() }
-                    }
+            } label: { Text(languageName(captioner.language)).lineLimit(1) }
+            .layoutPriority(wide ? -1 : 0)
+            .accessibilityLabel("방송 언어").accessibilityValue(languageName(captioner.language))
+            if PiP.supported {
+                Button { PiP.current?.toggle() } label: {
+                    Label(captioner.pip ? "PiP 닫기" : "PiP로 보기", systemImage: captioner.pip ? "pip.exit" : "pip.enter").labelStyle(.iconOnly)
                 }
-                Button("정보", systemImage: "info.circle") { sheet = .about }
-            } label: {
-                Label("더 보기", systemImage: "ellipsis.circle").labelStyle(.iconOnly)
+                .foregroundStyle(.primary)
             }
         }
-        .padding(.horizontal, 16).frame(minHeight: 44)
+        Menu {
+            if captioner.channel != nil {
+                Button("다시 연결", systemImage: "arrow.clockwise") { captioner.reconnect() }
+                Button("재생 중단", systemImage: "stop") { captioner.stop() }
+            }
+            if !wide {  // 쓸어 넘길 수 없는 사용자를 위해
+                Button(videoBelow ? "영상을 위로" : "영상을 아래로", systemImage: videoBelow ? "arrow.up" : "arrow.down") {
+                    withAnimation { videoBelow.toggle() }
+                }
+            }
+            Button("정보", systemImage: "info.circle") { sheet = .about }
+        } label: {
+            Label("더 보기", systemImage: "ellipsis.circle").labelStyle(.iconOnly)
+        }
     }
 
     private var listName: String { library.ownList ? "내 파일" : library.country.name }
@@ -464,6 +545,7 @@ struct ContentView: View {
                 .accessibilityLabel("국가").accessibilityValue(listName)
                 TextField("채널 검색", text: $library.search)
                     .textFieldStyle(.roundedBorder).autocorrectionDisabled().textInputAutocapitalization(.never).submitLabel(.done)
+                    .focused($searching)
                 if !library.search.isEmpty {
                     Button("지우기", systemImage: "xmark.circle.fill") { library.search = "" }
                         .labelStyle(.iconOnly).foregroundStyle(.secondary)

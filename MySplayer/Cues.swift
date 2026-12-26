@@ -63,6 +63,32 @@ func holdLeft(since first: Double, ahead: Double) -> Double { ahead >= 19.5 ? 0 
 /// PiP 프레임에 그릴 자막의 글자 크기. 화면에서 16pt보다 작아지지 않게 한다. window(창 높이)를 모르면 0이다 (LAP)
 func pipFontSize(frame: Double, window: Double) -> Double { frame * (window > 0 ? max(0.07, 16 / window) : 0.09) }
 
+/// 가로의 채널 목록 폭 (OVL-Q2). total은 화면에서 쓸 수 있는 폭이고 480 이상이다
+func panelWidth(_ wish: Double, in total: Double) -> Double { min(max(wish, 240), total / 2) }
+
+/// 보이는 폭에서 change만큼 바꾼 뒤 저장할 폭. 창을 줄이면 저장한 폭과 보이는 폭이 다르다. 보이는 폭이 그대로면 저장한 폭을 지킨다
+func widened(_ saved: Double, by change: Double, in total: Double) -> Double {
+    let now = panelWidth(saved, in: total), next = panelWidth(now + change, in: total)
+    return next == now ? saved : next
+}
+
+/// video에서 왼쪽의 목록과 아래의 자판에 가리지 않은 곳. bottom은 자판의 위 끝이다 (OVL)
+func uncovered(_ video: CGRect, left: Double, bottom: Double) -> CGRect {
+    let x = max(video.minX, left)
+    return CGRect(x: x, y: video.minY, width: max(0, video.maxX - x), height: max(0, min(video.maxY, bottom) - video.minY))
+}
+
+enum DragAction: Equatable {
+    case list(show: Bool), swap(below: Bool), volume(change: Double), none
+}
+
+/// 영상을 끌었다 놓았을 때 할 일 (OVL-Q3). speed는 놓을 때의 세로 속도(초당 pt)다.
+/// 세로에서 빠르게 쓸면 1700 이상, 볼륨을 바꾸려고 끌면 700 정도까지 나왔다 (iPhone 16, iPad Pro 11형)
+func dragAction(x: Double, y: Double, speed: Double, wide: Bool) -> DragAction {
+    if abs(x) > abs(y) { return wide && abs(x) > 80 ? .list(show: x > 0) : .none }
+    return !wide && abs(speed) > 1000 ? .swap(below: speed > 0) : .volume(change: -y / 300)
+}
+
 /// 자막이 말보다 얼마나 먼저 준비됐는지(초)
 struct Leads {
     private(set) var values: [Double] = []
