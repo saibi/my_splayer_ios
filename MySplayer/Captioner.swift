@@ -38,7 +38,7 @@ final class Captioner: ObservableObject {
     @Published private(set) var status = ""        // 재생 상태나 오류. 영상 가운데에 보여준다
     @Published private(set) var notice = ""        // 자막에 대한 안내. 영상 왼쪽 위에 보여준다
     @Published private(set) var failed = false     // 다시 연결하기를 그만뒀다
-    @Published private(set) var captionsOn = UserDefaults.standard.bool(forKey: "captions")
+    @Published private(set) var captionsOn: Bool
     @Published private(set) var language = "ko-KR"         // 보는 채널의 방송 언어
     @Published private(set) var languages: [String] = []   // 고를 수 있는 언어 ("ja")
     @Published private(set) var translation: TranslationSession.Configuration?  // 번역 모델을 받을 때 화면의 translationTask가 본다
@@ -72,10 +72,16 @@ final class Captioner: ObservableObject {
     private var downloadJob: Task<Void, Never>?
     private var downloading: String?   // 받는 중인 언어
     private var refused: String?       // 받지 못한 언어. 다시 연결할 때마다 묻지 않는다
+    private var prepared: Set<String> = []  // 앱 실행 중 준비가 끝난 번역 언어. LanguageAvailability 오판정 회피 (BCS)
     private var translatorReady: AsyncThrowingStream<Void, any Error>.Continuation?
     // 기본 방식은 iPad Pro(M1)에서 한 문장에 1~2초, 저지연은 0.1초 걸린다. 비교한 문장에서 번역 품질은 떨어지지 않았다
     private var configuration = TranslationSession.Configuration(target: korean, preferredStrategy: .lowLatency)
     private static let korean = Locale.Language(identifier: "ko")
+    // 자막을 켤 때 실시간보다 30초 뒤에서 열어 음성을 앞서 받는다 (BCS: iPad에서 25~36초 앞섬, 재촉 0~3번)
+    private static let captionLiveOffset = 30.0
+    private static let captionBufferDuration = 40.0
+    // 여유가 5초 밑으로 줄 때만 재촉한다 (BCS: 4초 기준 KBS 최소 여유 1.2초라 5초로 여유를 둠)
+    private static let hurryLeadThreshold = 5.0
 
     // 측정. 채널을 열 때마다 새로 센다
     private var opened = ContinuousClock.now
@@ -96,6 +102,8 @@ final class Captioner: ObservableObject {
     }
 
     private init() {
+        UserDefaults.standard.register(defaults: ["captionsOn": true])
+        captionsOn = UserDefaults.standard.bool(forKey: "captionsOn")
         player.isMuted = UserDefaults.standard.bool(forKey: "muted")  // 시험용 앱 인수
         try? AVAudioSession.sharedInstance().setCategory(.playback)
         func observe(_ name: Notification.Name, _ action: @escaping @MainActor (Captioner, Notification) -> Void) {
@@ -164,7 +172,7 @@ final class Captioner: ObservableObject {
     /// 이미 재생한 음성은 꺼낼 수 없어, 켜면 다시 연다. 끄면 재생은 그대로 둔다
     func setCaptions(_ on: Bool) {
         captionsOn = on
-        UserDefaults.standard.set(on, forKey: "captions")
+        UserDefaults.standard.set(on, forKey: "captionsOn")
         refused = nil
         show("")
         if on { return reload() }
@@ -339,6 +347,9 @@ final class Captioner: ObservableObject {
 
         holding = false
         if let kit, captionsOn {
+            item.configuredTimeOffsetFromLive = CMTime(seconds: Self.captionLiveOffset, preferredTimescale: 1)
+            item.automaticallyPreservesTimeOffsetFromLive = false
+            item.preferredForwardBufferDuration = Self.captionBufferDuration
             holding = true
             startCaptions(kit, on: item)  // 플레이어에 넣기 전에 붙인다
         }
@@ -420,7 +431,7 @@ final class Captioner: ObservableObject {
         guard SpeechTranscriber.isAvailable else { throw Failure("이 기기에서는 자막을 만들 수 없습니다") }
         let unsupported = Failure("\(languageName(language)) 방송은 자막을 지원하지 않습니다")
         guard let locale = await SpeechTranscriber.supportedLocale(equivalentTo: Locale(identifier: language)) else { throw unsupported }
-        if let source = Self.source(language), await translationStatus(source) == .unsupported { throw unsupported }
+        if let source = Self.source(language), !prepared.contains(source.minimalIdentifier), await translationStatus(source) == .unsupported { throw unsupported }
         // 언어는 몇 개까지만 예약되고 설치를 요청하면 자동으로 예약된다. 꽉 찼으면 지금 쓰지 않는 것을 푼다 (PAR-P-R6)
         let reserved = await AssetInventory.reservedLocales
         if reserved.count >= AssetInventory.maximumReservedLocales, !reserved.contains(where: { $0.identifier == locale.identifier }),
@@ -436,7 +447,7 @@ final class Captioner: ObservableObject {
         let start = ContinuousClock.now
         let transcriber = try await recognizer(language), source = Self.source(language)
         if try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) != nil { return nil }
-        if let source, await translationStatus(source) != .installed { return nil }
+        if let source, !prepared.contains(source.minimalIdentifier), await translationStatus(source) != .installed { return nil }
         guard let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [transcriber]) else {
             throw Failure("인식기가 받는 음성 형식이 없습니다")
         }
@@ -496,7 +507,8 @@ final class Captioner: ObservableObject {
             log("인식 모델 받는 중")
             try await request.downloadAndInstall()
         }
-        guard let source = Self.source(language), await translationStatus(source) != .installed else { return }
+        guard let source = Self.source(language), !prepared.contains(source.minimalIdentifier),
+              await translationStatus(source) != .installed else { return }
         while fullScreen || UIApplication.shared.applicationState != .active {  // 전체 화면이나 앱 밖(PiP)에서는 확인 창이 뜨지 않는다
             show("앱 화면으로 돌아오면 자막 모델을 받습니다")
             try await Task.sleep(for: .milliseconds(500))
@@ -512,8 +524,7 @@ final class Captioner: ObservableObject {
         translation = configuration
         for try await _ in ready { break }
         try Task.checkCancellation()
-        // 받았다는데 없으면 다시 여는 일이 끝없이 이어진다
-        guard await translationStatus(source) == .installed else { throw Failure("번역 모델이 설치되지 않았습니다") }
+        prepared.insert(source.minimalIdentifier)
     }
 
     /// 화면의 translationTask가 부른다. 받아야 하면 시스템이 확인 창을 띄운다
@@ -674,7 +685,7 @@ final class Captioner: ObservableObject {
     private func hurry(_ kit: Kit) async throws {
         while true {
             try await Task.sleep(for: .milliseconds(200))
-            guard let pulledTo, let from = recognizedTo, pulledTo - from >= 4, lead(at: from) < 8 else { continue }
+            guard let pulledTo, let from = recognizedTo, pulledTo - from >= 4, lead(at: from) < Self.hurryLeadThreshold else { continue }
             recognizedTo = pulledTo
             hurried += 1
             // 도는 동안 취소되면 결과를 읽는 쪽이 먼저 끝나 finalize가 돌아오지 않는다. 그러면 다음 방송도 열리지 않는다

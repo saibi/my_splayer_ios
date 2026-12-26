@@ -65,6 +65,7 @@ import Foundation
         let room = uncovered(phone, left: phone.minX, bottom: phone.maxY - phone.height * 0.05)
         precondition(room.minY == 0 && abs(room.height - 373.35) < 0.001)
         func change(_ action: DragAction) -> Double { if case .volume(let change) = action { change } else { .nan } }
+        func bright(_ action: DragAction) -> Double { if case .brightness(let change) = action { change } else { .nan } }
         precondition(dragAction(x: -3, y: -149, speed: -1713, wide: false) == .swap(below: false))
         precondition(dragAction(x: 11, y: 241, speed: 3185, wide: false) == .swap(below: true))
         precondition(abs(change(dragAction(x: -3, y: 28, speed: 240, wide: false)) + 0.093) < 0.001)
@@ -73,6 +74,20 @@ import Foundation
         precondition(dragAction(x: 150, y: 10, speed: 0, wide: true) == .list(show: true))
         precondition(dragAction(x: -150, y: 10, speed: 0, wide: true) == .list(show: false))
         precondition(dragAction(x: 60, y: 0, speed: 0, wide: true) == .none && dragAction(x: 150, y: 10, speed: 0, wide: false) == .none)
+        // 왼쪽 절반 끌기는 밝기, 단 왼쪽에서도 빠르게 쓸기(세로)와 옆으로 밀기(가로)가 우선한다 (BCS)
+        precondition(abs(bright(dragAction(x: -3, y: 28, speed: 240, wide: false, left: true)) + 0.093) < 0.001)
+        precondition(abs(bright(dragAction(x: -2, y: -235, speed: -728, wide: true, left: true)) - 0.783) < 0.001)
+        precondition(bright(dragAction(x: 0, y: -200, speed: -3000, wide: true, left: true)) > 0)
+        precondition(dragAction(x: -3, y: -149, speed: -1713, wide: false, left: true) == .swap(below: false))
+        precondition(dragAction(x: 11, y: 241, speed: 3185, wide: false, left: true) == .swap(below: true))
+        precondition(dragAction(x: 150, y: 10, speed: 0, wide: true, left: true) == .list(show: true))
+        precondition(dragAction(x: -150, y: 10, speed: 0, wide: true, left: true) == .list(show: false))
+        precondition(dragAction(x: 60, y: 0, speed: 0, wide: true, left: true) == .none)
+        // 목록이 닫히거나 열린 상태에서 영상 왼쪽/오른쪽 절반 경계 판정 (BCS-R4)
+        precondition(isLeftDrag(startX: 199, free: CGRect(x: 0, y: 0, width: 400, height: 800), covered: 0))
+        precondition(!isLeftDrag(startX: 200, free: CGRect(x: 0, y: 0, width: 400, height: 800), covered: 0))
+        precondition(isLeftDrag(startX: 599, free: CGRect(x: 100, y: 0, width: 800, height: 400), covered: 200))
+        precondition(!isLeftDrag(startX: 600, free: CGRect(x: 100, y: 0, width: 800, height: 400), covered: 200))
         precondition(median([]) == 0 && median([3, 1, 2]) == 2 && median([0.2, 4]) == 2.1 && median([-1, 0, 2, 5]) == 1)
         print("cues test: OK")
     }

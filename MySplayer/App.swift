@@ -312,16 +312,22 @@ struct ContentView: View {
     @State private var free = CGRect.zero  // 자판까지 뺀 안전 영역
     @State private var sheet: Sheet?
     @State private var peek = false  // 가로에서 목록을 여는 버튼을 잠깐 보인다
-    @State private var volumeStart = 0.0
-    @State private var outputsStart: [String] = []
+    @State private var dragStart: DragStart?
     @AppStorage("videoBelow") private var videoBelow = false  // 세로에서 영상을 목록 아래에
     @AppStorage("listHidden") private var listHidden = UIDevice.current.userInterfaceIdiom == .phone  // 가로에서 (LAP-Q2)
     @AppStorage("listWidth") private var listWidth = UIDevice.current.userInterfaceIdiom == .phone ? 280.0 : 320.0  // 가로에서 (OVL-Q2)
     @GestureState private var widening = 0.0
-    @GestureState private var pull: CGSize?  // 영상을 끄는 중
+    @GestureState private var pull: DragGesture.Value?  // 영상을 끄는 중
     @FocusState private var searching: Bool
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+
+    private struct DragStart {
+        let volume: Double
+        let outputs: [String]
+        let brightness: Double?
+        let left: Bool
+    }
 
     private enum Sheet: String, Identifiable {
         case country, favorites, about
@@ -358,7 +364,7 @@ struct ContentView: View {
                             if !wide { return }
                             if listHidden { withAnimation { peek.toggle() } } else { showList(false) }
                         }
-                        .simultaneousGesture(dragging(wide: wide))
+                        .simultaneousGesture(dragging(wide: wide, covered: covered))
                         .ignoresSafeArea(.all, edges: wide ? .all : [])
                         .frame(height: wide ? nil : size.width * 9 / 16)
                         .overlay(alignment: .bottom) {
@@ -384,7 +390,7 @@ struct ContentView: View {
         }
         .background { Color.clear.onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { free = $0 } }
         .statusBarHidden(hidden).persistentSystemOverlays(hidden ? .hidden : .automatic)
-        .onChange(of: pull != nil) { _, on in if on { (volumeStart, outputsStart) = (VolumeView.now, VolumeView.outputs) } }
+        .onChange(of: pull == nil) { _, ended in if ended { dragStart = nil } }
         .task(id: peek) {
             guard peek, (try? await Task.sleep(for: .seconds(4))) != nil else { return }
             withAnimation { peek = false }
@@ -405,36 +411,79 @@ struct ContentView: View {
         if !on { searching = false }
     }
 
-    /// 영상을 옆으로 밀어 목록을 열고 닫기(가로), 위아래로 끌어 볼륨, 빠르게 쓸어 목록과 자리 바꾸기(세로)
-    private func dragging(wide: Bool) -> some Gesture {
+    private var screen: UIScreen? {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        return scenes.first { $0.activationState == .foregroundActive }?.screen ?? scenes.first?.screen
+    }
+
+    private func isLeft(_ value: DragGesture.Value, covered: Double) -> Bool {
+        isLeftDrag(startX: value.startLocation.x, free: free, covered: covered)
+    }
+
+    /// 영상을 옆으로 밀어 목록을 열고 닫기(가로), 위아래로 끌어 밝기(왼쪽)/볼륨(오른쪽), 빠르게 쓸어 목록과 자리 바꾸기(세로)
+    private func dragging(wide: Bool, covered: Double) -> some Gesture {
         DragGesture(minimumDistance: 20, coordinateSpace: .global)
-            .updating($pull) { value, pull, _ in pull = value.translation }
+            .updating($pull) { value, pull, _ in pull = value }
+            .onChanged { value in
+                if dragStart == nil {
+                    let left = isLeft(value, covered: covered)
+                    dragStart = DragStart(volume: VolumeView.now, outputs: VolumeView.outputs,
+                                          brightness: left ? screen.map { Double($0.brightness) } : nil, left: left)
+                }
+                guard let start = dragStart, let base = start.brightness, let screen else { return }
+                if case .brightness(let change) = dragAction(x: value.translation.width, y: value.translation.height, speed: 0, wide: wide, left: true) {
+                    screen.brightness = CGFloat(min(max(base + change, 0), 1))
+                } else {
+                    screen.brightness = CGFloat(base)
+                }
+            }
             .onEnded { value in
-                switch dragAction(x: value.translation.width, y: value.translation.height, speed: value.velocity.height, wide: wide) {
-                case .list(let show): showList(show)
-                case .swap(let below): withAnimation { videoBelow = below }
+                let start = dragStart
+                dragStart = nil
+                let left = start?.left ?? isLeft(value, covered: covered)
+                switch dragAction(x: value.translation.width, y: value.translation.height, speed: value.velocity.height, wide: wide, left: left) {
+                case .list(let show):
+                    if let base = start?.brightness { screen?.brightness = CGFloat(base) }
+                    showList(show)
+                case .swap(let below):
+                    if let base = start?.brightness { screen?.brightness = CGFloat(base) }
+                    withAnimation { videoBelow = below }
                 case .volume(let change):
                     // 끄는 동안 이어폰을 꽂았거나 옆면 버튼을 눌렀으면 그대로 둔다. 스피커에 맞춘 큰 값이 이어폰에 들어간다.
                     // 볼륨 값이 같아도 출력이 다르면 소리 크기가 다르다
-                    guard let slider = VolumeView.slider, VolumeView.now == volumeStart, VolumeView.outputs == outputsStart else { return }
-                    slider.value = Float(min(max(volumeStart + change, 0), 1))
+                    guard let start, let slider = VolumeView.slider, VolumeView.now == start.volume, VolumeView.outputs == start.outputs else { return }
+                    slider.value = Float(min(max(start.volume + change, 0), 1))
                     if change > 0 { captioner.player.isMuted = false }
-                case .none: break
+                case .brightness(let change):
+                    if let base = start?.brightness { screen?.brightness = CGFloat(min(max(base + change, 0), 1)) }
+                case .none:
+                    if let base = start?.brightness { screen?.brightness = CGFloat(base) }
                 }
             }
     }
 
-    /// 끄는 동안 바뀔 볼륨을 보여준다
+    /// 끄는 동안 바뀔 볼륨이나 밝기를 보여준다
     @ViewBuilder private var volumeSign: some View {
-        if let pull, VolumeView.slider != nil, case .volume(let change) = dragAction(x: pull.width, y: pull.height, speed: 0, wide: true) {
-            let volume = min(max(volumeStart + change, 0), 1)
-            HStack {
-                Image(systemName: volume == 0 ? "speaker.slash.fill" : "speaker.wave.2.fill")
-                ProgressView(value: volume).frame(width: 120).tint(.white)
-                Text("\(Int((volume * 100).rounded()))").monospacedDigit()
+        if let pull, let start = dragStart {
+            switch dragAction(x: pull.translation.width, y: pull.translation.height, speed: 0, wide: true, left: start.left) {
+            case .volume(let change) where VolumeView.slider != nil:
+                let value = min(max(start.volume + change, 0), 1)
+                signView(icon: value == 0 ? "speaker.slash.fill" : "speaker.wave.2.fill", value: value)
+            case .brightness(let change) where start.brightness != nil:
+                let value = min(max((start.brightness ?? 0) + change, 0), 1)
+                signView(icon: "sun.max.fill", value: value)
+            default: EmptyView()
             }
-            .foregroundStyle(.white).padding(12).background(.black.opacity(0.6), in: Capsule()).allowsHitTesting(false)
         }
+    }
+
+    private func signView(icon: String, value: Double) -> some View {
+        HStack {
+            Image(systemName: icon)
+            ProgressView(value: value).frame(width: 120).tint(.white)
+            Text("\(Int((value * 100).rounded()))").monospacedDigit()
+        }
+        .foregroundStyle(.white).padding(12).background(.black.opacity(0.6), in: Capsule()).allowsHitTesting(false)
     }
 
     /// 끌어서 목록 폭을 바꾸는 손잡이. 가운데에 두면 폭이 최대일 때 일시정지 버튼과 겹친다

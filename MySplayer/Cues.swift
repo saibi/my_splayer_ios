@@ -78,15 +78,22 @@ func uncovered(_ video: CGRect, left: Double, bottom: Double) -> CGRect {
     return CGRect(x: x, y: video.minY, width: max(0, video.maxX - x), height: max(0, min(video.maxY, bottom) - video.minY))
 }
 
-enum DragAction: Equatable {
-    case list(show: Bool), swap(below: Bool), volume(change: Double), none
+/// 끌기를 시작한 곳이 목록에 가리지 않은 영상의 왼쪽 절반인지 (BCS)
+func isLeftDrag(startX: Double, free: CGRect, covered: Double) -> Bool {
+    startX < (free.minX + covered + free.maxX) / 2
 }
 
-/// 영상을 끌었다 놓았을 때 할 일 (OVL-Q3). speed는 놓을 때의 세로 속도(초당 pt)다.
-/// 세로에서 빠르게 쓸면 1700 이상, 볼륨을 바꾸려고 끌면 700 정도까지 나왔다 (iPhone 16, iPad Pro 11형)
-func dragAction(x: Double, y: Double, speed: Double, wide: Bool) -> DragAction {
+enum DragAction: Equatable {
+    case list(show: Bool), swap(below: Bool), volume(change: Double), brightness(change: Double), none
+}
+
+/// 영상을 끌었다 놓았을 때 할 일 (OVL-Q3, BCS). speed는 놓을 때의 세로 속도(초당 pt)다.
+/// 세로에서 빠르게 쓸면 1700 이상, 볼륨/밝기를 바꾸려고 끌면 700 정도까지 나왔다 (iPhone 16, iPad Pro 11형)
+func dragAction(x: Double, y: Double, speed: Double, wide: Bool, left: Bool = false) -> DragAction {
     if abs(x) > abs(y) { return wide && abs(x) > 80 ? .list(show: x > 0) : .none }
-    return !wide && abs(speed) > 1000 ? .swap(below: speed > 0) : .volume(change: -y / 300)
+    if !wide && abs(speed) > 1000 { return .swap(below: speed > 0) }
+    let change = -y / 300
+    return left ? .brightness(change: change) : .volume(change: change)
 }
 
 /// 자막이 말보다 얼마나 먼저 준비됐는지(초)
