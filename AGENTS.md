@@ -1,10 +1,13 @@
 # 에이전트 지침
 
 ## 프로젝트
-(`(미정)`은 첫 `m_plan`이 요청과 코드를 보고 채운다)
 - 소개: [my_splayer](https://github.com/saibi/my_splayer)(macOS)의 iOS/iPadOS 버전. HLS 실시간 방송을 보면서 한국어 자막을 띄운다. iOS에서는 외부 프로그램을 실행할 수 없어 my_splayer의 Python 엔진을 쓰지 않고 따로 만든다. 훅(`.githooks/`)은 `my_vp`가 원본인 복사본이다. 여기서 고치지 말고 원본을 고친 뒤 다시 복사한다.
-- 자체 검증과 빌드 명령: (미정)
-- 버전 파일: (미정)
+- 자체 검증과 빌드 명령 (ATT에서 만든다):
+  - 로직 시험 (Mac, 네트워크와 모델 없이): `mkdir -p build && swiftc -parse-as-library MySplayer/Cues.swift tests/test_cues.swift -o build/test_cues && build/test_cues`
+  - 기기용 빌드 (서명 없이): `xcodebuild -project MySplayer.xcodeproj -scheme MySplayer -sdk iphoneos -configuration Debug -derivedDataPath build/ios CODE_SIGNING_ALLOWED=NO build`
+  - 실기기 실행: `sh run_device.sh <UDID> [앱 인수]`. 재생이나 자막을 바꿨으면 iPhone 16과 iPad Pro 11형에서 실제 방송으로 확인한다. 시뮬레이터에서는 음성 인식을 확인할 수 없다.
+- 버전 파일: `Version.xcconfig`의 `MARKETING_VERSION`
+- 개인 파일: `Local.xcconfig`(git 제외, 서명 팀 ID). 워크트리를 만들면 루트의 것을 복사한다: `cp "$ROOT/Local.xcconfig" "$WT/"` (없으면 넘어간다)
 
 ## 소통
 - 한국어 존댓말로 답한다.
