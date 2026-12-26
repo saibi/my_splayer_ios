@@ -12,7 +12,7 @@ struct PlayerView: UIViewControllerRepresentable {
 
     func makeUIViewController(context: Context) -> AVPlayerViewController {
         let controller = AVPlayerViewController()
-        controller.allowsPictureInPicturePlayback = false  // PiP에는 우리 자막이 나오지 않는다
+        controller.allowsPictureInPicturePlayback = false  // 기본 PiP에는 우리 자막이 나오지 않는다. PiP.swift가 대신한다
         controller.requiresLinearPlayback = true           // 되감기를 막는다 (PAR-Q5)
         controller.delegate = context.coordinator
         if let area = controller.contentOverlayView {
@@ -20,6 +20,7 @@ struct PlayerView: UIViewControllerRepresentable {
             overlay.frame = area.bounds
             overlay.autoresizingMask = [.flexibleWidth, .flexibleHeight]
             area.addSubview(overlay)
+            context.coordinator.pip = PiP(in: area)
         }
         context.coordinator.playerWatch = Captioner.shared.$player.sink { [weak controller] in controller?.player = $0 }
         return controller
@@ -30,6 +31,7 @@ struct PlayerView: UIViewControllerRepresentable {
     @MainActor
     final class Coordinator: NSObject, @MainActor AVPlayerViewControllerDelegate {
         var playerWatch: AnyCancellable?
+        var pip: PiP?
 
         func playerViewController(_ controller: AVPlayerViewController,
                                   willBeginFullScreenPresentationWithAnimationCoordinator coordinator: any UIViewControllerTransitionCoordinator) {
@@ -90,7 +92,7 @@ private final class Overlay: UIView {
 }
 
 /// 어두운 바탕을 깐 글자
-private final class BoxedLabel: UILabel {
+final class BoxedLabel: UILabel {
     private let inset = UIEdgeInsets(top: 4, left: 12, bottom: 4, right: 12)
 
     override init(frame: CGRect) {

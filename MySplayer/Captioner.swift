@@ -43,6 +43,8 @@ final class Captioner: ObservableObject {
     @Published private(set) var languages: [String] = []   // 고를 수 있는 언어 ("ja")
     @Published private(set) var translation: TranslationSession.Configuration?  // 번역 모델을 받을 때 화면의 translationTask가 본다
     var fullScreen = false
+    /// PiP 창이 떠 있다. PiP.swift만 바꾼다. 그동안은 앱이 뒤에 있어도 보고 있는 것이다
+    @Published var pip = false { didSet { if pip { returned() } else { left() } } }
 
     private var job: Task<Void, Never>?
     private var attempts = 0           // 이어서 실패한 횟수
@@ -86,6 +88,7 @@ final class Captioner: ObservableObject {
     private static func newPlayer(muted: Bool = false) -> AVPlayer {
         let player = AVPlayer()
         player.isMuted = muted
+        player.audiovisualBackgroundPlaybackPolicy = .continuesIfPossible  // PiP용. PiP가 없으면 left()가 멈춘다
         player.actionAtItemEnd = .none  // 끝났을 때 멈추면 사용자가 멈춘 것과 구별되지 않는다
         // 켜 두면 iOS가 방송의 자막 트랙을 한국어로 번역해 띄우고, 우리 번역은 그 일에 밀려 몇 초씩 늦어진다
         player.appliesMediaSelectionCriteriaAutomatically = false
@@ -116,15 +119,16 @@ final class Captioner: ObservableObject {
         observe(AVPlayer.rateDidChangeNotification) { me, note in
             if note.object as? AVPlayer === me.player { me.rateChanged(note) }
         }
-        observe(UIApplication.didEnterBackgroundNotification) { me, _ in me.leftAt = .now }
+        observe(UIApplication.didEnterBackgroundNotification) { me, _ in me.left() }
         observe(UIApplication.willEnterForegroundNotification) { me, _ in me.returned() }
+        observe(UIApplication.didBecomeActiveNotification) { me, _ in me.returned() }  // 돌아오는 도중에 PiP가 닫혔을 때
     }
 
-    private func log(_ text: String) { print(String(format: "%6.1f ", seconds(since: opened)) + text) }
+    func log(_ text: String) { print(String(format: "%6.1f ", seconds(since: opened)) + text) }
 
     private func seconds(since start: ContinuousClock.Instant) -> Double { (ContinuousClock.now - start) / .seconds(1) }
 
-    private var inBackground: Bool { UIApplication.shared.applicationState == .background }
+    private var inBackground: Bool { UIApplication.shared.applicationState == .background && !pip }
 
     /// seconds가 지나면 지운다. 없으면 상황이 바뀔 때까지 둔다
     private func show(_ text: String, for seconds: Double? = nil) {
@@ -210,10 +214,18 @@ final class Captioner: ObservableObject {
         if player.rate != 0, stale || captionsStale { start() }
     }
 
+    /// 앱을 나갔거나, 나가 있는 동안 PiP가 닫혔다. 멈추지 않으면 소리만 계속 난다
+    private func left() {
+        guard inBackground else { return }
+        leftAt = .now
+        player.pause()
+    }
+
     private func returned() {
-        returnedAt = .now
-        guard let leftAt, channel != nil, !failed else { return }
+        guard let leftAt else { return }
         self.leftAt = nil
+        returnedAt = .now
+        guard channel != nil, !failed else { return }
         if seconds(since: leftAt) > 30 { stale = true }
         if paused { return }
         if stale || captionsStale { start() } else if asked { player.play() }
@@ -338,7 +350,7 @@ final class Captioner: ObservableObject {
     private func begin() {
         holding = false
         asked = true
-        player.play()
+        if !inBackground { player.play() }  // 여는 도중에 앱을 나갔거나 PiP를 닫았다. 돌아오면 returned()가 재생한다
     }
 
     /// 시간은 실제 시각이 아니라 돈 횟수로 센다. 앱을 나가 있던 동안은 돌지 않아서 세지 않는다
@@ -485,8 +497,8 @@ final class Captioner: ObservableObject {
             try await request.downloadAndInstall()
         }
         guard let source = Self.source(language), await translationStatus(source) != .installed else { return }
-        while fullScreen {  // 전체 화면에서는 확인 창이 뜨지 않는다
-            show("전체 화면을 끝내면 자막 모델을 받습니다")
+        while fullScreen || UIApplication.shared.applicationState != .active {  // 전체 화면이나 앱 밖(PiP)에서는 확인 창이 뜨지 않는다
+            show("앱 화면으로 돌아오면 자막 모델을 받습니다")
             try await Task.sleep(for: .milliseconds(500))
         }
         try Task.checkCancellation()
@@ -550,8 +562,8 @@ final class Captioner: ObservableObject {
             } catch {
                 if !Task.isCancelled {
                     log("자막 중단: \(brief(error))")
-                    // 앱을 나갔다 오면 짧은 동안이어도 인식기가 끝나 있을 때가 있다
-                    if inBackground || returnedAt.map({ seconds(since: $0) < 10 }) == true {
+                    // 앱을 나갔다 오거나 멈춘 채 PiP를 켜면 짧은 동안이어도 인식기가 끝나 있을 때가 있다
+                    if paused || inBackground || returnedAt.map({ seconds(since: $0) < 10 }) == true {
                         returnedAt = nil
                         reload()
                     } else {
@@ -561,16 +573,21 @@ final class Captioner: ObservableObject {
             }
             captioning = false  // 재생을 미루던 중이었으면 watch가 바로 재생한다
             pull?.cancel()
-            item.outputs.forEach(item.remove)
+            detach(from: item)
             await kit.analyzer.cancelAndFinishNow()
         }
+    }
+
+    /// 음성 출력만 뗀다. PiP의 비디오 출력까지 떼면 그림이 멈춘다
+    private func detach(from item: AVPlayerItem) {
+        for output in item.outputs where output is AVPlayerItemSampleBufferOutput { item.remove(output) }
     }
 
     private func attach(to item: AVPlayerItem, format: AVAudioFormat, feed: AsyncStream<AnalyzerInput>.Continuation) {
         let configuration = AVPlayerItemSampleBufferOutputAudioConfiguration()
         configuration.requestedAudioFormat = format.formatDescription
         let output = AVPlayerItemSampleBufferOutput(configuration: configuration)
-        item.outputs.forEach(item.remove)
+        detach(from: item)
         item.add(output)
         pull?.cancel()
         pull = Task {

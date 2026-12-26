@@ -309,6 +309,9 @@ struct ContentView: View {
     @ObservedObject private var library = Library.shared
     @State private var size = CGSize(width: 1, height: 2)
     @State private var sheet: Sheet?
+    @AppStorage("videoBelow") private var videoBelow = false  // 세로에서 영상을 목록 아래에
+    @AppStorage("listHidden") private var listHidden = UIDevice.current.userInterfaceIdiom == .phone  // 가로에서 (LAP-Q2)
+    @GestureState(resetTransaction: Transaction(animation: .default)) private var drag = 0.0
 
     private enum Sheet: String, Identifiable {
         case country, favorites, about
@@ -317,22 +320,37 @@ struct ContentView: View {
 
     var body: some View {
         let wide = size.width > size.height
-        let videoOnly = wide && size.height < 500  // iPhone 가로
-        // 방향이 바뀌어도 영상 뷰가 다시 만들어지지 않게 한 뷰 안에서 바꾼다
+        let hidden = wide && listHidden
+        let phone = wide && size.height < 500  // iPhone 가로
+        let videoOnly = phone && hidden
+        // 방향이나 자리가 바뀌어도 영상과 목록 뷰가 다시 만들어지지 않게 한 뷰 안에서 순서만 바꾼다
         let layout = wide ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(spacing: 0))
         layout {
-            if wide, !videoOnly { list.frame(width: 320) }  // macOS 앱처럼 왼쪽
-            VStack(spacing: 0) {
-                PlayerView()
-                    .frame(height: wide ? nil : size.width * 9 / 16)
-                    .overlay(alignment: .bottom) {
-                        if captioner.failed {
-                            Button("다시 연결") { captioner.reconnect() }.buttonStyle(.borderedProminent).padding(12)
+            ForEach(wide || videoBelow ? [0, 1] : [1, 0], id: \.self) { part in
+                if part == 0 {
+                    let width: CGFloat? = wide ? (phone ? 280 : 320) : nil
+                    // 없애면 스크롤 위치를 잃으므로 폭만 0으로 한다
+                    list.frame(width: width).frame(width: hidden ? 0 : width, alignment: .trailing)
+                        .clipped().disabled(hidden).accessibilityHidden(hidden)
+                } else {
+                    HStack(spacing: 0) {
+                        if videoOnly { listButton.foregroundStyle(.white).frame(width: 44) }
+                        VStack(spacing: 0) {
+                            PlayerView()
+                                .simultaneousGesture(swap(enabled: !wide))
+                                .frame(height: wide ? nil : size.width * 9 / 16)
+                                .overlay(alignment: .bottom) {
+                                    if captioner.failed {
+                                        Button("다시 연결") { captioner.reconnect() }.buttonStyle(.borderedProminent).padding(12)
+                                    }
+                                }
+                            if !videoOnly { controls(wide: wide) }
                         }
                     }
-                if !videoOnly { controls }
+                    .background { if !wide { Color(.systemBackground) } }  // 끄는 동안 목록이 비치지 않게
+                    .offset(y: drag).zIndex(1)
+                }
             }
-            if !wide { list }
         }
         .background { (videoOnly ? Color.black : Color(.systemBackground)).ignoresSafeArea() }
         .background {  // 자판이 올라와도 가로로 바뀐 것으로 보지 않게 자판을 뺀 크기를 잰다
@@ -349,9 +367,31 @@ struct ContentView: View {
         }
     }
 
+    /// 영상을 위나 아래로 끌어 목록과 자리를 바꾼다
+    private func swap(enabled: Bool) -> some Gesture {
+        DragGesture(minimumDistance: 20, coordinateSpace: .global)
+            .updating($drag) { value, drag, _ in
+                if enabled { drag = videoBelow ? min(0, value.translation.height) : max(0, value.translation.height) }
+            }
+            .onEnded { value in
+                let move = value.translation
+                if enabled, abs(move.height) > 80, abs(move.height) > abs(move.width) {
+                    withAnimation { videoBelow = move.height > 0 }
+                }
+            }
+    }
+
+    private var listButton: some View {
+        Button { withAnimation { listHidden.toggle() } } label: {
+            Label("채널 목록", systemImage: "sidebar.left").labelStyle(.iconOnly).frame(minHeight: 44).contentShape(Rectangle())
+        }
+        .accessibilityValue(listHidden ? "감춤" : "보임")
+    }
+
     /// 영상 아래 줄
-    private var controls: some View {
+    private func controls(wide: Bool) -> some View {
         HStack(spacing: 16) {
+            if wide { listButton.foregroundStyle(.primary) }
             Text(captioner.channel?.name ?? "채널을 고르세요").font(.headline).lineLimit(1)
                 .frame(maxWidth: .infinity, alignment: .leading)
             if let channel = captioner.channel {
@@ -375,11 +415,22 @@ struct ContentView: View {
                     }
                 }
                 .accessibilityLabel("방송 언어").accessibilityValue(languageName(captioner.language))
+                if PiP.supported {
+                    Button { PiP.current?.toggle() } label: {
+                        Label(captioner.pip ? "PiP 닫기" : "PiP로 보기", systemImage: captioner.pip ? "pip.exit" : "pip.enter").labelStyle(.iconOnly)
+                    }
+                    .foregroundStyle(.primary)
+                }
             }
             Menu {
                 if captioner.channel != nil {
                     Button("다시 연결", systemImage: "arrow.clockwise") { captioner.reconnect() }
                     Button("재생 중단", systemImage: "stop") { captioner.stop() }
+                }
+                if !wide {  // 끌 수 없는 사용자를 위해
+                    Button(videoBelow ? "영상을 위로" : "영상을 아래로", systemImage: videoBelow ? "arrow.up" : "arrow.down") {
+                        withAnimation { videoBelow.toggle() }
+                    }
                 }
                 Button("정보", systemImage: "info.circle") { sheet = .about }
             } label: {
