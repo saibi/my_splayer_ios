@@ -22,3 +22,6 @@ Local.xcconfig
 *.key
 *.mobileprovision
 .claude/settings.local.json
+
+# 화면 녹화 견본 (방송 화면)
+/samples/
