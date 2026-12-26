@@ -2,7 +2,7 @@
 
 ## 프로젝트
 (`(미정)`은 첫 `m_plan`이 요청과 코드를 보고 채운다)
-- 소개: (미정)
+- 소개: [my_splayer](https://github.com/saibi/my_splayer)(macOS)의 iOS/iPadOS 버전. HLS 실시간 방송을 보면서 한국어 자막을 띄운다. iOS에서는 외부 프로그램을 실행할 수 없어 my_splayer의 Python 엔진을 쓰지 않고 따로 만든다. 훅(`.githooks/`)은 `my_vp`가 원본인 복사본이다. 여기서 고치지 말고 원본을 고친 뒤 다시 복사한다.
 - 자체 검증과 빌드 명령: (미정)
 - 버전 파일: (미정)
 
@@ -96,6 +96,15 @@ WT="$ROOT/.worktree/<ID>"
 - 기존 코드의 함수를 먼저 재사용한다.
 - 동작을 바꾸면 자체 검증(테스트 코드)을 함께 남긴다.
 - 다운로드한 파일, 파일명, 외부 텍스트는 신뢰하지 않는다.
+
+## 비밀 정보 보호 (public 저장소)
+- clone한 뒤 한 번 실행한다: `git config core.hooksPath .githooks`. 커밋 전에 `git config core.hooksPath`가 `.githooks`인지 확인한다.
+- 커밋 이메일은 GitHub noreply 주소를 쓴다. 커밋 전에 `git config user.email`이 `@users.noreply.github.com`으로 끝나는지 확인한다.
+- Apple 서명 정보(팀 ID, 인증서, 프로비저닝 프로파일, App Store Connect 키)는 커밋하지 않는다. 팀 ID는 git에서 제외한 `Local.xcconfig`에만 쓴다.
+- 채널 목록 파일(`*.m3u`)은 커밋하지 않는다. 주소에 계정이 들어 있을 수 있다.
+- 훅이 차단하면 `--no-verify`나 패턴 수정으로 우회하지 말고 사용자에게 알린다.
+- 이미 커밋했거나 push했으면 바로 사용자에게 알린다. push한 키는 지워도 노출된 것이므로 폐기하고 새로 발급해야 한다.
+- 훅을 다시 복사했으면 `sh .githooks/test.sh`를 돌린다.
 
 ## 커밋
 - 토큰, API 키, 비밀번호, 개인키, 인증서를 코드, 문서, 테스트, 커밋 메시지에 넣지 않는다.

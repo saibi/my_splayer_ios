@@ -1,1 +1,24 @@
 .worktree/
+.DS_Store
+build/
+DerivedData/
+xcuserdata/
+*.xcuserstate
+*.ipa
+*.xcarchive
+*.dSYM.zip
+# 채널 주소
+*.m3u
+*.m3u8
+# 서명과 비밀 정보
+Local.xcconfig
+.env
+.env.*
+!.env.example
+*.p8
+*.p12
+*.cer
+*.pem
+*.key
+*.mobileprovision
+.claude/settings.local.json
