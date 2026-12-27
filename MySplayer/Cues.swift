@@ -60,6 +60,17 @@ func caption(_ cues: [Cue], at time: Double) -> String {
 /// 4초 조각 5개가 19.96초인 방송이 있어(KBS) 0.5초까지는 찬 것으로 본다. 아니면 조각 하나를 더 기다린다
 func holdLeft(since first: Double, ahead: Double) -> Double { ahead >= 19.5 ? 0 : max(0, min(15 - first, 20 - ahead)) }
 
+/// 방송이 오지 않은 채 기다린 시간. 받은 것(mark)이 바뀌면 처음부터 센다 (STO)
+struct Waiting {
+    private(set) var seconds = 0.0
+    private var last: [Double] = []
+    mutating func add(_ step: Double, mark: [Double]) {
+        seconds = mark == last ? seconds + step : 0
+        last = mark
+    }
+    mutating func reset() { seconds = 0 }
+}
+
 /// PiP 프레임에 그릴 자막의 글자 크기. 화면에서 16pt보다 작아지지 않게 한다. window(창 높이)를 모르면 0이다 (LAP)
 func pipFontSize(frame: Double, window: Double) -> Double { frame * (window > 0 ? max(0.07, 16 / window) : 0.09) }
 

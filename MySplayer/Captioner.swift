@@ -366,7 +366,7 @@ final class Captioner: ObservableObject {
 
     /// 시간은 실제 시각이 아니라 돈 횟수로 센다. 앱을 나가 있던 동안은 돌지 않아서 세지 않는다
     private func watch(_ item: AVPlayerItem) async throws {
-        var played = 0.0, waited = 0.0, playing = false, nextSummary = 10.0
+        var played = 0.0, waited = Waiting(), playing = false, nextSummary = 10.0
         while true {
             try await Task.sleep(for: .milliseconds(100))
             try Task.checkCancellation()  // 기다림이 끝난 뒤에 취소되면 던지지 않는다. 재생기는 이미 비었거나 다음 방송의 것이다
@@ -387,15 +387,18 @@ final class Captioner: ObservableObject {
                 if !playing {
                     playing = true
                     if playedAt == nil { playedAt = .now }
-                    log(String(format: "재생 시작. 연 때부터 %.1f초", seconds(since: opened)))
+                    log(String(format: "재생 시작. 연 때부터 %.1f초, 앞선 음성 %.1f초", seconds(since: opened), (pulledTo ?? now) - now))
                 }
                 played += 0.1
                 playedFor += 0.1
-                waited = 0
+                waited.reset()
                 if played >= 30 { attempts = 0 }
             } else if !inBackground, item.status == .unknown || state == .waitingToPlayAtSpecifiedRate {
-                waited += 0.1
-                if waited >= 20 { throw Failure("20초 동안 방송을 받지 못했습니다") }
+                let loaded = item.loadedTimeRanges.map(\.timeRangeValue.end.seconds).filter(\.isFinite).max() ?? 0
+                let bytes = Double(item.accessLog()?.events.reduce(Int64(0)) { $0 + max(0, $1.numberOfBytesTransferred) } ?? 0)
+                let pulled = pulledTo.flatMap { $0.isFinite ? $0 : nil } ?? 0
+                waited.add(0.1, mark: [loaded, bytes, pulled])
+                if waited.seconds >= 20 { throw Failure("20초 동안 방송을 받지 못했습니다") }
             }
             if !status.isEmpty, state == .playing || paused { status = "" }
 

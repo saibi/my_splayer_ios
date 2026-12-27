@@ -48,6 +48,25 @@ import Foundation
         precondition(holdLeft(since: 0, ahead: 17) == 3 && holdLeft(since: 0, ahead: 20) == 0 && holdLeft(since: 15, ahead: 5) == 0)
         precondition(holdLeft(since: 4, ahead: 19.96) == 0 && holdLeft(since: 4, ahead: 19) == 1)
         precondition(holdLeft(since: 5, ahead: 5) == 10 && holdLeft(since: 20, ahead: 30) == 0)
+        // 방송을 기다린 시간 (STO): 표시가 그대로면 20초에 20 이상, 바뀌거나 줄면 0부터, reset 뒤 0
+        var waited = Waiting()
+        waited.add(1, mark: [0, 0, 0])
+        precondition(waited.seconds == 0)
+        for _ in 0..<20 { waited.add(1, mark: [0, 0, 0]) }
+        precondition(waited.seconds >= 20)
+        waited = Waiting()
+        for _ in 0..<20 { waited.add(1, mark: [10, 100, 5]) }  // 첫 틱 0 + 19초
+        precondition(waited.seconds == 19)
+        waited.add(1, mark: [10, 200, 5])  // 19초에 바이트가 바뀌면 0부터
+        precondition(waited.seconds == 0)
+        for _ in 0..<19 { waited.add(1, mark: [10, 200, 5]) }
+        precondition(waited.seconds == 19)
+        waited.add(1, mark: [0, 200, 5])  // 받은 구간이 줄어도 0부터
+        precondition(waited.seconds == 0)
+        waited.add(1, mark: [0, 200, 5])
+        precondition(waited.seconds == 1)
+        waited.reset()
+        precondition(waited.seconds == 0)
         // PiP의 글자 크기 (LAP): 작은 창은 16pt, 큰 창은 7%, 모르면 9%
         precondition(abs(pipFontSize(frame: 720, window: 147) / 720 - 0.109) < 0.001)
         precondition(pipFontSize(frame: 1000, window: 262) == 70 && pipFontSize(frame: 1000, window: 0) == 90)
